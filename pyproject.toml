@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "slitcam"
+version = "1.4.0"
+description = "Python port of the Processing 'Slit Camera': movie -> slit-scan (time-line) image"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["numpy", "pillow"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+slitcam = "slitcam:main"
+
+[tool.setuptools]
+py-modules = ["slitcam"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

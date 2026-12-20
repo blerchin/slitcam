@@ -1,0 +1,24 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Packaging / build output (pipx and pip create these)
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+
+# Java class files (tests/make_golden.py compiles into a temp dir, but just in case)
+*.class
+
+# Images written by slitcam itself (default output is <movie name>.tiff next to the movie).
+# tests/golden/golden.npz is NOT ignored: the test suite needs it.
+*.tiff
+
+# macOS
+.DS_Store
