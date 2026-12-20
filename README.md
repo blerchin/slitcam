@@ -33,6 +33,7 @@ Sketch setting → command-line flag:
 | `scanR` / `scanL`            | `--scan-r` / `--scan-l`               |
 | `scanRateOne`, `scanFrames`  | `--scan-rate-one`, `--scan-frames N`  |
 | `difference`, `average`      | `--difference`, `--average N`         |
+| *(video decoding)*           | `--yuv-matrix {bt601,bt709,bt2020,auto}` |
 | `outfilename`                | `-o out.tiff` (or `.png`)             |
 
 Defaults equal the values in the sketch. As in the sketch, the scan modes override `maxframes`, and
@@ -97,8 +98,16 @@ do not need Java.
 ## What is not guaranteed identical
 
 Everything after frames are decoded is reproduced exactly. **Decoding is not part of the script**: the
-sketch got its frames from Processing's GStreamer video library, here they come from ffmpeg, so
-YUV→RGB conversion (colour matrix, range) may differ by a level or two per channel, and a decoder may
-treat the first frames of an edit-listed `.mov` differently. Frames are delivered exactly as decoded,
-with no frame-rate conversion, and rotation metadata is applied (`--no-autorotate` to ignore it).
-If you still have an image from the old sketch for the same movie, `--compare` tells you quickly.
+sketch got its frames from Processing's GStreamer video library, here they come from ffmpeg.
+
+* **Colour matrix (measured).** On a real 4K clip the old output decoded YCbCr with the BT.601 matrix, where ffmpeg
+  follows the file's BT.709 tag; with the default ffmpeg decoding 92% of pixels differed by up to 12 levels. So
+  `--yuv-matrix` defaults to `bt601`, which is what reproduces the old output. Use `--yuv-matrix auto` for the
+  colours the file actually specifies. With `bt601`, the same clip then compared at 47% identical pixels, a largest
+  difference of 1 level and a mean of 0.25; what is left is a one-sided ±1 rounding difference
+  ([QUIRKS.md](QUIRKS.md) sections 3.1 and 3.2).
+* Possible small remaining differences: chroma upsampling and rounding, range handling, and how a decoder treats the
+  first frames of an edit-listed `.mov`. Frames are delivered exactly as decoded, with no frame-rate conversion, and
+  rotation metadata is applied (`--no-autorotate` to ignore it).
+
+If you still have an image from the old sketch for the same movie, `--compare` tells you how close you are.

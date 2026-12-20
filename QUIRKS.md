@@ -4,8 +4,8 @@ Findings from reading `slit_cam_v1_03.pde` closely while porting it. Each entry 
 does, why it matters, and how `slitcam.py` behaves. "Kept" means reproduced on purpose so the output
 stays pixel-identical. "Changed" means a deliberate difference, and these are all outside the pixel maths.
 
-Where a claim is checked by the golden tests, the entry names the case group. Anything I could not check
-is in the last section, labelled as unverified.
+Where a claim is checked by the golden tests, the entry names the case group. Section 3 is a difference
+measured on real footage, and anything I could not check is in the last section, labelled as unverified.
 
 ## 1. Pixel-maths quirks (all kept)
 
@@ -145,7 +145,51 @@ sketch it ended with "Error: no image generated". A change of frame size mid-mov
 `--scan-frames` ≤ 0 in an interpolated scan is rejected. The sketch divides by `scanFrames` there, so a value of 0
 gives a meaningless slit position.
 
-## 3. Not verified (read before trusting "pixel-identical" for your own footage)
+## 3. Measured: the old sketch decoded colour with a different matrix than ffmpeg
+
+### 3.1 BT.601 (old) vs BT.709 (ffmpeg's default)
+
+First real comparison: a 4K vertical-slit render (8615 × 3840 px), the old sketch's TIFF against the port's
+with ffmpeg's default decoding.
+
+* Same size, both 8-bit RGB with no alpha channel. But **91.7% of pixels differed**: mean |difference| 1.6 levels,
+  at most 5 in red, 12 in green, 8 in blue, and the port mostly darker. The two images look the same by eye.
+* The differences were spread over every column and every row, so they were not from the slit maths.
+* Fit: treat the port's pixels as BT.709-decoded video, re-encode to YCbCr and decode again with BT.601.
+  The result lands within 0.45 levels of the old output on average (1.8 with no transform). That is about the
+  size of the 8-bit rounding noise (a free affine colour fit leaves a residual std of 0.4–0.6). Other matrix
+  pairs, including BT.2020, fit worse. The two limited/full range choices fit equally well, because only the
+  *difference* between the two pipelines is visible, so the range could not be separated this way.
+
+So the old pipeline turned the movie's YCbCr into RGB with the BT.601 matrix, where ffmpeg followed the BT.709
+tag. This is what GStreamer 0.10's `ffmpegcolorspace` does (it ignores the colourimetry tag), which would fit a
+sketch from 2012/13, but I did not check which GStreamer your sketch ran on, so I treat that as a likely
+explanation and not as established.
+
+*Port:* `--yuv-matrix` (default `bt601`, which is what reproduces the old output; `auto` follows the file's own tag
+and is the more accurate colour). Tested against a plain numpy YCbCr→RGB for bt601, bt709 and auto: ffmpeg's integer
+maths stays within 1 level. Movies that are already RGB are unaffected.
+
+### 3.2 What is left after the matrix fix: a one-sided ±1 rounding difference
+
+Re-rendering the same clip with `--yuv-matrix bt601` and comparing with the old TIFF:
+
+* **47.3% of pixels identical, largest channel difference 1, mean channel difference 0.248** (was 91.7% differing,
+  up to 12).
+* Every remaining difference is exactly ±1 and **one-sided**: the port is one level *lower* in 17.8% of red values,
+  38.7% of green and 17.3% of blue, and one level higher in under 0.4% of any channel.
+* No row or column parity pattern (so it is not chroma siting), and flat areas differ nearly as often (46% of pixels)
+  as sharp edges (59%). That points to a systematic rounding difference in the YUV→RGB arithmetic, with chroma
+  upsampling a minor second contributor at edges.
+* On synthetic 4:2:0 video, none of ffmpeg's scaler flags moves the rounding by that amount: `accurate_rnd` changes
+  results by up to 12 levels (a different conversion path, not a rounding tweak), and `full_chroma_int`, `bilinear`
+  and `neighbor` change nothing. I did not find a setting that reproduces the old rounding.
+
+*Not resolved.* Closing it needs the movie's own YCbCr values next to the old output (to fit the old converter's exact
+integer formula). The first N columns of the old TIFF are the slit from the first N frames, so a short stream-copied clip
+from the start of the movie is enough.
+
+## 4. Not verified (read before trusting "pixel-identical" for your own footage)
 
 * **The reference is my transcription of the sketch, not the sketch running in Processing.** The Java harness
   keeps the sketch's names, types and expression order, and runs on a real JVM, so Java's own float32, casts and
@@ -153,9 +197,10 @@ gives a meaningless slit position.
   together. The best independent check is `--compare` against an image your old setup made.
 * **`lerpColor` is a copy of Processing's RGB branch** (the sandbox could not download Processing). With a real
   `core.jar`, `python tests/make_golden.py --core-jar …/core.jar` regenerates the fixtures from the real function.
-* **Frame decoding is not part of the sketch's code.** It came from Processing's video library (GStreamer); the port
-  uses ffmpeg, so YUV→RGB conversion can differ by a level or two, and I did not check whether the old library could
-  skip frames when the sketch was slow, or how it treated rotation metadata (the port applies it; `--no-autorotate`
-  ignores it) or `.mov` edit lists.
-* **The TIFF is compared by pixel values, not file bytes.** The port writes uncompressed 8-bit RGB through Pillow.
-  I did not check how `PImage.save()` lays out its TIFF (for instance, whether it stores an alpha channel).
+* **Frame decoding is not part of the sketch's code.** It came from Processing's video library (GStreamer). The colour
+  matrix is handled in 3.1. Still unchecked: whether the old library could skip frames when the sketch was slow,
+  how it treated rotation metadata (the port applies it; `--no-autorotate` ignores it), `.mov` edit lists, full- vs
+  limited-range handling, and chroma upsampling (the likely source of any remaining ±1 differences).
+* **The TIFF is compared by pixel values, not file bytes.** Checked on the real pair: both are uncompressed 8-bit
+  RGB with no alpha channel and the same dimensions, so they are directly comparable. The files differ in header
+  size (the old file is 628 bytes larger), which does not matter.

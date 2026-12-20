@@ -255,19 +255,33 @@ def _passthrough_args(ffmpeg: str) -> list[str]:
     return ["-fps_mode", "passthrough"] if "-fps_mode" in help_text else ["-vsync", "0"]
 
 
-def ffmpeg_frames(path: str, autorotate: bool = True) -> Iterator[np.ndarray]:
+YUV_MATRICES = ("auto", "bt601", "bt709", "bt2020")
+LEGACY_YUV_MATRIX = "bt601"     # what the old Processing/GStreamer pipeline did; see QUIRKS.md 3.1
+
+
+def ffmpeg_frames(path: str, autorotate: bool = True,
+                  yuv_matrix: str = LEGACY_YUV_MATRIX) -> Iterator[np.ndarray]:
     """Yield every frame of the first video stream as an HxWx3 uint8 RGB array.
 
-    Frames are yielded as decoded, with no frame-rate conversion.  Close the generator (or use
+    Frames are yielded as decoded, with no frame-rate conversion.  `yuv_matrix` is the colour matrix
+    used to turn the movie's YCbCr into RGB: "bt601" (default) reproduces the old sketch's output,
+    "auto" follows the matrix the file itself is tagged with (usually bt709 for HD/4K video).
+    It has no effect on movies that are already RGB.  Close the generator (or use
     contextlib.closing) to stop ffmpeg early.
     """
+    if yuv_matrix not in YUV_MATRICES:
+        raise ValueError(f"yuv_matrix must be one of {YUV_MATRICES}, got {yuv_matrix!r}")
     ffmpeg = _find("ffmpeg")
     w, h = _probe_size(path, autorotate)
     cmd = [ffmpeg, "-v", "error", "-nostdin"]
     if not autorotate:
         cmd.append("-noautorotate")
-    cmd += ["-i", path, "-map", "0:v:0", "-an", "-sn", *_passthrough_args(ffmpeg),
-            "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
+    cmd += ["-i", path, "-map", "0:v:0", "-an", "-sn", *_passthrough_args(ffmpeg)]
+    if yuv_matrix == "auto":
+        cmd += ["-pix_fmt", "rgb24"]
+    else:   # do the YUV->RGB conversion inside the scale filter, where the matrix can be forced
+        cmd += ["-vf", f"scale=in_color_matrix={yuv_matrix},format=rgb24"]
+    cmd += ["-f", "rawvideo", "-"]
     nbytes = w * h * 3
     with tempfile.TemporaryFile() as err:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err)
@@ -334,6 +348,9 @@ def _parse_args(argv=None):
     ap.add_argument("--average", type=int, default=d.average,
                     help="experimental; values >1 reproduce the original's bug (QUIRKS.md 1.1)")
     ap.add_argument("--no-autorotate", action="store_true", help="ignore the movie's rotation metadata")
+    ap.add_argument("--yuv-matrix", choices=YUV_MATRICES, default=LEGACY_YUV_MATRIX,
+                    help="colour matrix for YUV->RGB. Default %(default)s matches the old sketch's output; "
+                         "'auto' follows the file's own tag (usually bt709) and is more colour-accurate")
     ap.add_argument("--compare", metavar="REFERENCE_IMAGE",
                     help="after rendering, report how the result differs from an image made by the old sketch")
     return ap.parse_args(argv)
@@ -354,7 +371,8 @@ def main(argv=None) -> int:
         if n % 250 == 0 and sys.stderr.isatty():
             print(f"\rframes: {n}", end="", file=sys.stderr, flush=True)
 
-    with contextlib.closing(ffmpeg_frames(a.movie, autorotate=not a.no_autorotate)) as frames:
+    with contextlib.closing(ffmpeg_frames(a.movie, autorotate=not a.no_autorotate,
+                                          yuv_matrix=a.yuv_matrix)) as frames:
         img = build_slit_image(frames, p, progress)
     if sys.stderr.isatty():
         print(file=sys.stderr)

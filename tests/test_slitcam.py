@@ -306,6 +306,83 @@ def test_reader_does_not_duplicate_or_drop_frames_on_irregular_timestamps(tmp_pa
     np.testing.assert_array_equal(got, frames)
 
 
+def write_yuv444_movie(path, y, cb, cr, matrix_tag="bt709"):
+    """Lossless limited-range yuv444p movie from given planes, tagged with `matrix_tag`."""
+    n, h, w = y.shape
+    raw = b"".join(np.stack([y[i], cb[i], cr[i]]).tobytes() for i in range(n))
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv444p", "-s", f"{w}x{h}",
+                    "-r", "25", "-i", "-", "-c:v", "ffv1", "-colorspace", matrix_tag, "-color_primaries", matrix_tag,
+                    "-color_trc", matrix_tag, "-color_range", "tv", str(path)], input=raw, check=True)
+
+
+def reference_ycc_to_rgb(y, cb, cr, kr, kb):
+    """Plain float limited-range YCbCr -> RGB (what the matrix means), for checking ffmpeg's integer maths."""
+    y, cb, cr = (a.astype(np.float64) for a in (y, cb, cr))
+    kg = 1 - kr - kb
+    yn, cbn, crn = (y - 16) / 219, (cb - 128) / 224, (cr - 128) / 224
+    r = yn + 2 * (1 - kr) * crn
+    b = yn + 2 * (1 - kb) * cbn
+    g = yn - (2 * kb * (1 - kb) / kg) * cbn - (2 * kr * (1 - kr) / kg) * crn
+    return np.clip(np.stack([r, g, b], -1) * 255, 0, 255)
+
+
+@pytest.fixture(scope="module")
+def yuv_movie(tmp_path_factory):
+    rng = np.random.default_rng(11)
+    shape = (4, 16, 32)
+    y = rng.integers(16, 236, shape, dtype=np.uint8)
+    cb = rng.integers(16, 241, shape, dtype=np.uint8)
+    cr = rng.integers(16, 241, shape, dtype=np.uint8)
+    p = tmp_path_factory.mktemp("yuv") / "tagged709.mkv"
+    write_yuv444_movie(p, y, cb, cr, "bt709")           # the file says bt709
+    return p, (y, cb, cr)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("matrix, kr_kb", [("bt601", (0.299, 0.114)), ("bt709", (0.2126, 0.0722)),
+                                            ("auto", (0.2126, 0.0722))])      # auto == the file's own tag
+def test_yuv_matrix_option_decodes_with_the_requested_matrix(yuv_movie, matrix, kr_kb):
+    path, planes = yuv_movie
+    with contextlib.closing(slitcam.ffmpeg_frames(str(path), yuv_matrix=matrix)) as g:
+        got = np.stack(list(g)).astype(np.float64)
+    expected = reference_ycc_to_rgb(*planes, *kr_kb)
+    assert np.abs(got - expected).max() <= 1.0          # ffmpeg is fixed-point; float reference
+
+def test_yuv_matrices_really_differ_in_the_fixture(yuv_movie):
+    _, planes = yuv_movie
+    d = np.abs(reference_ycc_to_rgb(*planes, 0.299, 0.114) - reference_ycc_to_rgb(*planes, 0.2126, 0.0722))
+    assert d.mean() > 3 and d.max() > 20                # so the test above can tell the matrices apart
+
+
+@needs_ffmpeg
+def test_legacy_matrix_is_the_default_and_rgb_movies_are_unaffected(yuv_movie, movie):
+    assert slitcam.LEGACY_YUV_MATRIX == "bt601"
+    path, planes = yuv_movie
+    with contextlib.closing(slitcam.ffmpeg_frames(str(path))) as g:                 # no argument
+        default = np.stack(list(g))
+    with contextlib.closing(slitcam.ffmpeg_frames(str(path), yuv_matrix="bt601")) as g:
+        explicit = np.stack(list(g))
+    np.testing.assert_array_equal(default, explicit)
+    rgb_path, rgb_frames = movie                        # already RGB: every option must be bit-exact
+    for m in slitcam.YUV_MATRICES:
+        with contextlib.closing(slitcam.ffmpeg_frames(str(rgb_path), yuv_matrix=m)) as g:
+            np.testing.assert_array_equal(np.stack(list(g)), rgb_frames)
+
+
+@needs_ffmpeg
+def test_cli_yuv_matrix_flag(yuv_movie, tmp_path):
+    path, _ = yuv_movie
+    outs = {}
+    for name, args in (("default", []), ("601", ["--yuv-matrix", "bt601"]), ("auto", ["--yuv-matrix", "auto"])):
+        out = tmp_path / f"{name}.tiff"
+        slitcam.main([str(path), "-o", str(out), "--vertical", "--slit", "0.5", *args])
+        outs[name] = np.asarray(Image.open(out))
+    np.testing.assert_array_equal(outs["default"], outs["601"])
+    assert np.abs(outs["auto"].astype(int) - outs["601"].astype(int)).max() > 10
+    with pytest.raises(SystemExit):
+        slitcam.main([str(path), "--yuv-matrix", "bogus"])
+
+
 @needs_ffmpeg
 def test_reader_stops_early_when_closed(movie):
     path, frames = movie
